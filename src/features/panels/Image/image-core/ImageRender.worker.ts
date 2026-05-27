@@ -3,11 +3,14 @@
 import type { Time } from '@/core/types/ros';
 import { decodeRawImage } from './rawDecoders';
 import { getH264ChunkType } from './h264';
+import { getH265ChunkType } from './h265';
 import { withTimeout } from './asyncTimeout';
 import {
   getCompressedKind,
+  isVideoCompressedKind,
   normalizeCompressedMime,
   type ImageSurfaceStatus,
+  type VideoCompressedImageKind,
 } from './imageTypes';
 import type {
   ImageRenderOptions,
@@ -49,15 +52,37 @@ const DEFAULT_VIEWPORT: ImageViewport = {
   devicePixelRatio: 1,
 };
 
-const H264_CODEC = 'avc1.4D4020';
+const VIDEO_CODEC_CANDIDATES: Record<VideoCompressedImageKind, string[]> = {
+  h264: ['avc1.4D4020'],
+  hevc: [
+    'hev1.1.6.L180.B0',
+    'hvc1.1.6.L180.B0',
+    'hev1.1.6.L153.B0',
+    'hvc1.1.6.L153.B0',
+    'hev1.1.6.L150.B0',
+    'hvc1.1.6.L150.B0',
+    'hev1.1.6.L120.B0',
+    'hvc1.1.6.L120.B0',
+    'hev1.1.6.L93.B0',
+    'hvc1.1.6.L93.B0',
+    'hev1',
+    'hvc1',
+  ],
+};
+const VIDEO_CODEC_LABEL: Record<VideoCompressedImageKind, string> = {
+  h264: 'H.264',
+  hevc: 'HEVC/H.265',
+};
 const MAX_KEY_CHUNKS = 10;
-const MAX_H264_PENDING_FRAMES = 180;
+const MAX_VIDEO_PENDING_FRAMES = 180;
 const OUTPUT_TIMEOUT_MS = 5000;
 
-// ---------- H.264 decoder ----------
+// ---------- Video decoder ----------
 
-class WorkerH264Decoder {
+class WorkerVideoDecoder {
   #decoder: VideoDecoder | null = null;
+  #decoderKind: VideoCompressedImageKind | null = null;
+  #configuredCodec: string | null = null;
   #lastKeyChunks: { timeKey: bigint; data: Uint8Array<ArrayBuffer> }[] = [];
   #lastDeltaTimeKey = 0n;
   #mutex = Promise.resolve<void>(undefined);
@@ -71,20 +96,27 @@ class WorkerH264Decoder {
       this.#decoder.close();
     }
     this.#decoder = null;
+    this.#decoderKind = null;
+    this.#configuredCodec = null;
     this.#lastKeyChunks = [];
     this.#lastDeltaTimeKey = 0n;
     this.#mutex = Promise.resolve();
   }
 
-  public decodeFrame(data: Uint8Array<ArrayBuffer>, sortTimeKey: bigint): Promise<VideoFrame> {
+  public decodeFrame(
+    kind: VideoCompressedImageKind,
+    data: Uint8Array<ArrayBuffer>,
+    sortTimeKey: bigint,
+    flags?: number,
+  ): Promise<VideoFrame> {
     if (typeof VideoDecoder === 'undefined') {
       return Promise.reject(new Error('WebCodecs VideoDecoder is not supported'));
     }
 
     const run = async (): Promise<VideoFrame> => {
-      await this.#ensureDecoder();
+      await this.#ensureDecoder(kind);
       const decoder = this.#decoder!;
-      const type = getH264ChunkType(data);
+      const type = getVideoChunkType(kind, data, flags);
 
       if (type === 'key') {
         this.#lastKeyChunks.push({ timeKey: sortTimeKey, data: cloneBytes(data) });
@@ -121,14 +153,26 @@ class WorkerH264Decoder {
     return promise;
   }
 
-  async #ensureDecoder(): Promise<void> {
-    if (this.#decoder && this.#decoder.state !== 'closed') {
+  async #ensureDecoder(kind: VideoCompressedImageKind): Promise<void> {
+    if (this.#decoder && this.#decoder.state !== 'closed' && this.#decoderKind === kind) {
       return;
     }
-    const support = await VideoDecoder.isConfigSupported({ codec: H264_CODEC });
-    if (!support.supported) {
-      throw new Error(`H.264 codec ${H264_CODEC} is not supported`);
+    if (this.#decoder && this.#decoder.state !== 'closed') {
+      this.#decoder.close();
     }
+    this.#decoder = null;
+    this.#decoderKind = null;
+    this.#configuredCodec = null;
+    this.#lastKeyChunks = [];
+    this.#lastDeltaTimeKey = 0n;
+
+    const selectedCodec = await findSupportedVideoCodec(kind);
+    if (!selectedCodec) {
+      throw new Error(
+        `${VIDEO_CODEC_LABEL[kind]} decoding is not supported by this browser's WebCodecs runtime. Try an HEVC-enabled browser/OS codec stack or transcode this stream to H.264/JPEG. Tried ${VIDEO_CODEC_CANDIDATES[kind].join(', ')}`,
+      );
+    }
+
     this.#decoder = new VideoDecoder({
       output: (frame) => {
         this.#finishOk(frame);
@@ -137,7 +181,9 @@ class WorkerH264Decoder {
         this.#finishErr(new Error(String(error)));
       },
     });
-    this.#decoder.configure({ codec: H264_CODEC });
+    this.#decoder.configure({ codec: selectedCodec });
+    this.#decoderKind = kind;
+    this.#configuredCodec = selectedCodec;
   }
 
   async #decodeOneChunk(
@@ -169,7 +215,7 @@ class WorkerH264Decoder {
         if (this.#rejectFrame) {
           const rejectFrame = this.#rejectFrame;
           this.#clearOutputWait();
-          rejectFrame(new Error('H.264 decode timed out'));
+          rejectFrame(new Error(`${this.#decoderLabel()} decode timed out`));
         }
       }, OUTPUT_TIMEOUT_MS);
     });
@@ -212,6 +258,14 @@ class WorkerH264Decoder {
     this.#rejectFrame = null;
     rejectFrame(error);
   }
+
+  #decoderLabel(): string {
+    if (!this.#decoderKind) {
+      return 'Video';
+    }
+    const codec = this.#configuredCodec ? ` (${this.#configuredCodec})` : '';
+    return `${VIDEO_CODEC_LABEL[this.#decoderKind]}${codec}`;
+  }
 }
 
 // ---------- Cached frame state ----------
@@ -220,7 +274,7 @@ class WorkerH264Decoder {
  * Cached state for the last successfully decoded frame.
  * - Raw frames retain the source pixel bytes so rawDecodeOptions changes
  *   can re-decode without a new incoming frame.
- * - Compressed / h264 frames retain an ImageBitmap so renderOptions /
+ * - Compressed / video frames retain an ImageBitmap so renderOptions /
  *   viewport changes can redraw without re-decoding.
  */
 type CachedFrame =
@@ -254,9 +308,9 @@ class ImageRenderWorkerRuntime {
   #viewport: ImageViewport = { ...DEFAULT_VIEWPORT };
   #rawDecodeOptions: Partial<RawImageDecodeOptions> = {};
   #pendingFrame: ImageWorkerFrameEnvelope | null = null;
-  #pendingH264Frames: ImageWorkerFrameEnvelope[] = [];
+  #pendingVideoFrames: ImageWorkerFrameEnvelope[] = [];
   #isProcessing = false;
-  #decoder = new WorkerH264Decoder();
+  #decoder = new WorkerVideoDecoder();
   #lastPostedUiPhase: ImageSurfaceStatus['phase'] = 'idle';
   #haltUntilReset = false;
   /** Reused RGBA buffer for raw frames; resized as needed. */
@@ -318,7 +372,7 @@ class ImageRenderWorkerRuntime {
 
       case 'reset':
         this.#pendingFrame = null;
-        this.#pendingH264Frames = [];
+        this.#pendingVideoFrames = [];
         this.#haltUntilReset = false;
         this.#disposeAuxiliaryDecodeState();
         this.#disposeCachedBitmap();
@@ -329,7 +383,7 @@ class ImageRenderWorkerRuntime {
 
       case 'dispose':
         this.#pendingFrame = null;
-        this.#pendingH264Frames = [];
+        this.#pendingVideoFrames = [];
         this.#haltUntilReset = false;
         this.#decoder.dispose();
         this.#disposeAuxiliaryDecodeState();
@@ -341,31 +395,31 @@ class ImageRenderWorkerRuntime {
   }
 
   #enqueueFrame(frame: ImageWorkerFrameEnvelope): void {
-    if (!isH264Frame(frame)) {
+    if (!isVideoFrame(frame)) {
       this.#pendingFrame = frame;
       return;
     }
-    this.#pendingH264Frames.push(frame);
-    this.#trimPendingH264Frames();
+    this.#pendingVideoFrames.push(frame);
+    this.#trimPendingVideoFrames();
   }
 
-  #trimPendingH264Frames(): void {
-    if (this.#pendingH264Frames.length <= MAX_H264_PENDING_FRAMES) {
+  #trimPendingVideoFrames(): void {
+    if (this.#pendingVideoFrames.length <= MAX_VIDEO_PENDING_FRAMES) {
       return;
     }
-    const latestKeyIndex = findLatestH264KeyFrameIndex(this.#pendingH264Frames);
+    const latestKeyIndex = findLatestVideoKeyFrameIndex(this.#pendingVideoFrames);
     if (latestKeyIndex > 0) {
-      this.#pendingH264Frames = this.#pendingH264Frames.slice(latestKeyIndex);
+      this.#pendingVideoFrames = this.#pendingVideoFrames.slice(latestKeyIndex);
     }
-    if (this.#pendingH264Frames.length > MAX_H264_PENDING_FRAMES) {
-      this.#pendingH264Frames = this.#pendingH264Frames.slice(-MAX_H264_PENDING_FRAMES);
+    if (this.#pendingVideoFrames.length > MAX_VIDEO_PENDING_FRAMES) {
+      this.#pendingVideoFrames = this.#pendingVideoFrames.slice(-MAX_VIDEO_PENDING_FRAMES);
     }
   }
 
   #takeNextFrame(): ImageWorkerFrameEnvelope | null {
-    const h264Frame = this.#pendingH264Frames.shift();
-    if (h264Frame) {
-      return h264Frame;
+    const videoFrame = this.#pendingVideoFrames.shift();
+    if (videoFrame) {
+      return videoFrame;
     }
     const frame = this.#pendingFrame;
     this.#pendingFrame = null;
@@ -383,7 +437,7 @@ class ImageRenderWorkerRuntime {
         await this.#decodeAndRender(frame);
         if (this.#haltUntilReset) {
           this.#pendingFrame = null;
-          this.#pendingH264Frames = [];
+          this.#pendingVideoFrames = [];
           break;
         }
       }
@@ -403,8 +457,8 @@ class ImageRenderWorkerRuntime {
         }
         const sortKey = timeToKey(frame.receiveTime);
 
-        if (kind === 'h264') {
-          const videoFrame = await this.#decoder.decodeFrame(bytes, sortKey);
+        if (isVideoCompressedKind(kind)) {
+          const videoFrame = await this.#decoder.decodeFrame(kind, bytes, sortKey, frame.flags);
           try {
             const width = videoFrame.displayWidth || videoFrame.codedWidth;
             const height = videoFrame.displayHeight || videoFrame.codedHeight;
@@ -764,21 +818,40 @@ function ensureOwnedBytes(data: Uint8Array): Uint8Array<ArrayBuffer> {
   return cloneBytes(data);
 }
 
-function isH264Frame(frame: ImageWorkerFrameEnvelope): boolean {
-  return frame.kind === 'compressed' && getCompressedKind(frame.format) === 'h264';
+function isVideoFrame(frame: ImageWorkerFrameEnvelope): frame is Extract<ImageWorkerFrameEnvelope, { kind: 'compressed' }> {
+  return frame.kind === 'compressed' && isVideoCompressedKind(getCompressedKind(frame.format));
 }
 
-function findLatestH264KeyFrameIndex(frames: ImageWorkerFrameEnvelope[]): number {
+function findLatestVideoKeyFrameIndex(frames: ImageWorkerFrameEnvelope[]): number {
   for (let i = frames.length - 1; i >= 0; i -= 1) {
     const frame = frames[i];
-    if (!frame || !isH264Frame(frame)) {
+    if (!frame || !isVideoFrame(frame)) {
       continue;
     }
-    if (getH264ChunkType(frame.data) === 'key') {
+    const kind = getCompressedKind(frame.format);
+    if (isVideoCompressedKind(kind) && getVideoChunkType(kind, frame.data, frame.flags) === 'key') {
       return i;
     }
   }
   return -1;
+}
+
+function getVideoChunkType(kind: VideoCompressedImageKind, data: Uint8Array, flags?: number): 'key' | 'delta' {
+  return kind === 'h264' ? getH264ChunkType(data) : getH265ChunkType(data, flags);
+}
+
+async function findSupportedVideoCodec(kind: VideoCompressedImageKind): Promise<string | null> {
+  for (const codec of VIDEO_CODEC_CANDIDATES[kind]) {
+    try {
+      const support = await VideoDecoder.isConfigSupported({ codec });
+      if (support.supported) {
+        return codec;
+      }
+    } catch {
+      // Try the next codec string.
+    }
+  }
+  return null;
 }
 
 function timeToKey(time: Time): bigint {

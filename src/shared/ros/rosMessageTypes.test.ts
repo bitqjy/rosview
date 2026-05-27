@@ -7,6 +7,7 @@ import {
   isRosImageSchema,
   matchesRosSchema,
   normalizeRosSchemaName,
+  ROS_MSG_FFMPEG_IMAGE_TRANSPORT_PACKET,
   ROS_MSG_FOXGLOVE_RAW_AUDIO,
   ROS_MSG_POSE_STAMPED,
   ROS_MSG_SENSOR_COMPRESSED_IMAGE,
@@ -60,6 +61,7 @@ describe('rosMessageTypes', () => {
   it('detects image schemas', () => {
     expect(isRosImageSchema('sensor_msgs/msg/Image')).toBe(true);
     expect(isRosImageSchema('sensor_msgs/msg/CompressedImage')).toBe(true);
+    expect(isRosImageSchema(ROS_MSG_FFMPEG_IMAGE_TRANSPORT_PACKET)).toBe(true);
     expect(isRosImageSchema('sensor_msgs/msg/CameraInfo')).toBe(false);
   });
 

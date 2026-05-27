@@ -14,6 +14,16 @@ export interface CompressedImageMessage {
   data: Uint8Array;
 }
 
+export interface FfmpegPacketImageMessage {
+  encoding: string;
+  width: number;
+  height: number;
+  pts?: number | bigint;
+  flags?: number;
+  is_bigendian?: boolean;
+  data: Uint8Array;
+}
+
 export interface ImageSurfaceStatus {
   phase: 'idle' | 'decoding' | 'ready' | 'error';
   width?: number;
@@ -65,7 +75,33 @@ export function isCompressedImageMessage(message: unknown): message is Compresse
   );
 }
 
+export function isFfmpegPacketImageMessage(message: unknown): message is FfmpegPacketImageMessage {
+  if (!message || typeof message !== 'object') {
+    return false;
+  }
+  const candidate = message as {
+    encoding?: unknown;
+    width?: unknown;
+    height?: unknown;
+    pts?: unknown;
+    flags?: unknown;
+    data?: unknown;
+  };
+  return Boolean(
+    typeof candidate.encoding === 'string' &&
+      typeof candidate.width === 'number' &&
+      typeof candidate.height === 'number' &&
+      (typeof candidate.pts === 'number' || typeof candidate.pts === 'bigint') &&
+      typeof candidate.flags === 'number' &&
+      candidate.data instanceof Uint8Array &&
+      isVideoCompressedKind(getCompressedKind(candidate.encoding)),
+  );
+}
+
 export function isRawImageMessage(message: unknown): message is RawImageMessage {
+  if (isFfmpegPacketImageMessage(message)) {
+    return false;
+  }
   return Boolean(
     message &&
       typeof message === 'object' &&
@@ -86,18 +122,24 @@ export type CompressedImageKind =
   | 'avif'
   | 'bmp'
   | 'h264'
+  | 'hevc'
   | null;
 
-const COMPRESSED_KIND_RE = /\b(jpeg|jpg|png|webp|gif|avif|bmp|h264)\b/i;
+export type VideoCompressedImageKind = Extract<CompressedImageKind, 'h264' | 'hevc'>;
+
+const COMPRESSED_KIND_RE = /\b(jpeg|jpg|png|webp|gif|avif|bmp|h264|x264|avc1|hevc|h265|x265|hvc1|hev1|hevc_vaapi)\b/i;
 
 /**
- * Classify `sensor_msgs/CompressedImage.format` for decode routing.
- * Handles `rgb8; jpeg compressed bgr8`, `jpeg`, `image/png`, `h264`, etc.
+ * Classify image_transport compressed formats for decode routing.
+ * Handles `rgb8; jpeg compressed bgr8`, `image/png`, `h264`, `hevc;nv12;bgr8;rgb8`, etc.
  */
 export function getCompressedKind(format: string): CompressedImageKind {
   const lower = format.trim().toLowerCase();
-  if (lower === 'h264' || lower.includes('h264')) {
+  if (/\b(h264|x264|avc1)\b/i.test(lower)) {
     return 'h264';
+  }
+  if (/\b(hevc|h265|x265|hvc1|hev1|hevc_vaapi)\b/i.test(lower)) {
+    return 'hevc';
   }
   const m = format.match(COMPRESSED_KIND_RE);
   if (!m || !m[1]) {
@@ -110,10 +152,17 @@ export function getCompressedKind(format: string): CompressedImageKind {
   if (token === 'png' || token === 'webp' || token === 'gif' || token === 'avif' || token === 'bmp') {
     return token;
   }
-  if (token === 'h264') {
+  if (token === 'h264' || token === 'x264' || token === 'avc1') {
     return 'h264';
   }
+  if (token === 'hevc' || token === 'h265' || token === 'x265' || token === 'hvc1' || token === 'hev1' || token === 'hevc_vaapi') {
+    return 'hevc';
+  }
   return null;
+}
+
+export function isVideoCompressedKind(kind: CompressedImageKind): kind is VideoCompressedImageKind {
+  return kind === 'h264' || kind === 'hevc';
 }
 
 export function normalizeCompressedMime(format: string): string {
@@ -123,6 +172,12 @@ export function normalizeCompressedMime(format: string): string {
   }
   if (kind === 'png' || kind === 'webp' || kind === 'gif' || kind === 'avif' || kind === 'bmp') {
     return `image/${kind}`;
+  }
+  if (kind === 'h264') {
+    return 'video/h264';
+  }
+  if (kind === 'hevc') {
+    return 'video/hevc';
   }
 
   const firstToken = format

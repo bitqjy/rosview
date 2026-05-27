@@ -23,6 +23,7 @@ export type ImageWorkerFrameEnvelope =
       kind: 'compressed';
       receiveTime: Time;
       format: string;
+      flags?: number;
       data: Uint8Array;
     }
   | {

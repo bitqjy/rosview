@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   getCompressedKind,
+  isFfmpegPacketImageMessage,
   isRawImageTopicSchema,
+  isVideoCompressedKind,
   normalizeCompressedMime,
   prepareImageWorkerBytes,
   snapshotBytes,
@@ -67,6 +69,43 @@ describe('normalizeCompressedMime', () => {
   it('still recognizes explicit codec hints in compound format strings', () => {
     expect(normalizeCompressedMime('rgb8; jpeg compressed bgr8')).toBe('image/jpeg');
     expect(normalizeCompressedMime('image/png')).toBe('image/png');
+  });
+
+  it('recognizes video codec hints used by ffmpeg_image_transport packets', () => {
+    expect(getCompressedKind('h265')).toBe('hevc');
+    expect(getCompressedKind('hevc;nv12;bgr8;rgb8')).toBe('hevc');
+    expect(getCompressedKind('hvc1.1.6.L120.B0')).toBe('hevc');
+    expect(getCompressedKind('avc1.4D4020')).toBe('h264');
+    expect(isVideoCompressedKind(getCompressedKind('hevc;nv12'))).toBe(true);
+    expect(normalizeCompressedMime('hevc;nv12')).toBe('video/hevc');
+  });
+});
+
+describe('isFfmpegPacketImageMessage', () => {
+  it('accepts FFMPEGPacket HEVC image payloads', () => {
+    expect(
+      isFfmpegPacketImageMessage({
+        encoding: 'hevc;nv12;bgr8;rgb8',
+        width: 848,
+        height: 480,
+        pts: 0n,
+        flags: 1,
+        is_bigendian: false,
+        data: new Uint8Array([0, 0, 0, 1]),
+      }),
+    ).toBe(true);
+  });
+
+  it('rejects raw image messages with non-video encodings', () => {
+    expect(
+      isFfmpegPacketImageMessage({
+        encoding: 'rgb8',
+        width: 2,
+        height: 2,
+        step: 6,
+        data: new Uint8Array(12),
+      }),
+    ).toBe(false);
   });
 });
 

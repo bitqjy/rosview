@@ -35,6 +35,10 @@ interface PickState {
   usedBuckets: Set<string>;
 }
 
+function hasEnoughMessagesForAutoLayout(topic: TopicInfo): boolean {
+  return topic.messageCount == null || topic.messageCount > 1;
+}
+
 function takeNextMatching(state: PickState, side: CameraColumn | 'other'): string | null {
   const next = state.candidates.find(
     (c) =>
@@ -60,7 +64,7 @@ function takeNextAny(state: PickState): string | null {
 
 function buildCandidates(topics: ReadonlyArray<TopicInfo>, topicNameFilter: (name: string) => boolean): Candidate[] {
   return topics
-    .filter((t) => isRosImageSchema(t.type) && topicNameFilter(t.name))
+    .filter((t) => isRosImageSchema(t.type) && topicNameFilter(t.name) && hasEnoughMessagesForAutoLayout(t))
     .map((t) => ({
       name: t.name,
       score: imageTopicPriorityScore(t.name),

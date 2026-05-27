@@ -11,6 +11,10 @@ function isPathOverlap(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
+function hasEnoughMessagesForAutoLayout(topic: TopicInfo): boolean {
+  return topic.messageCount == null || topic.messageCount > 1;
+}
+
 /**
  * Strict overlap dedupe:
  * - only dedupe when one topic path contains the other
@@ -43,8 +47,10 @@ export function imageTopicPriorityScore(topicName: string): number {
   if (n.includes('metadata')) return -1_000;
   let s = 0;
   if (n.includes('compressed')) s += 80;
+  if (n.includes('ffmpeg')) s += 90;
   if (n.includes('image_resized')) s += 40;
   if (n.includes('/depth/')) s -= 50;
+  if (/(^|[/_-])(left|right)?ir($|[/_-])/.test(n)) s -= 60;
   if (n.includes('image_rect_raw') && !n.includes('compressed')) s += 25;
   if (n.includes('image_raw') && !n.includes('compressed')) s += 20;
   if (n.includes('color')) s += 5;
@@ -55,7 +61,7 @@ export function imageTopicPriorityScore(topicName: string): number {
  * Pick up to {@link MAX_AUTO_IMAGE_TOPICS} image topics with per-camera-stream deduping.
  */
 export function selectImageTopicsForAutoLayout(topics: ReadonlyArray<TopicInfo>): string[] {
-  const candidates = topics.filter((t) => isRosImageSchema(t.type));
+  const candidates = topics.filter((t) => isRosImageSchema(t.type) && hasEnoughMessagesForAutoLayout(t));
   const bestByName = new Map<string, { name: string; score: number }>();
 
   for (const t of candidates) {

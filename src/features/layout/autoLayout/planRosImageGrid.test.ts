@@ -89,4 +89,20 @@ describe('planTwoByThreeImageRows', () => {
       expect(classifyCameraSide(row[2]!)).toBe('right');
     }
   });
+
+  it('places the three active ffmpeg streams into left, center, right slots', () => {
+    const topics: TopicInfo[] = [
+      { name: '/left/right_ir/image_raw/ffmpeg', type: 'ffmpeg_image_transport_msgs/msg/FFMPEGPacket', messageCount: 1 },
+      { name: '/xr_video_topic/ffmpeg', type: 'ffmpeg_image_transport_msgs/msg/FFMPEGPacket', messageCount: 7825 },
+      { name: '/left/color/image_raw/ffmpeg', type: 'ffmpeg_image_transport_msgs/msg/FFMPEGPacket', messageCount: 4897 },
+      { name: '/right/color/image_raw/ffmpeg', type: 'ffmpeg_image_transport_msgs/msg/FFMPEGPacket', messageCount: 4894 },
+      { name: '/right/right_ir/image_raw/ffmpeg', type: 'ffmpeg_image_transport_msgs/msg/FFMPEGPacket', messageCount: 1 },
+    ];
+
+    expect(planTwoByThreeImageRows(topics)[0]).toEqual([
+      '/left/color/image_raw/ffmpeg',
+      '/xr_video_topic/ffmpeg',
+      '/right/color/image_raw/ffmpeg',
+    ]);
+  });
 });

@@ -1,4 +1,4 @@
-import { ROS2_TO_DEFINITIONS, Rosbag2, SqliteSqljs } from "@foxglove/rosbag2-web";
+import { ROS2_DEFINITIONS_ARRAY, ROS2_TO_DEFINITIONS, Rosbag2, SqliteSqljs } from "@foxglove/rosbag2-web";
 import { stringify } from "@foxglove/rosmsg";
 import type { Initialization, MessageEvent, RosDatatypes, Time, TopicInfo, TopicStats } from '@/core/types/ros';
 import type { GetAdjacentMessageArgs, IIterableSource } from "./IIterableSource";
@@ -6,6 +6,7 @@ import type { MessageIteratorArgs, GetBackfillMessagesArgs } from '@/infra/worke
 import { basicDatatypes } from '@/shared/utils/basicDatatypes';
 import type { MessageDefinition } from "@foxglove/message-definition";
 import { addMs, addNano, toNano } from '@/shared/utils/time';
+import { ROS_MSG_FFMPEG_IMAGE_TRANSPORT_PACKET } from '@/shared/ros/rosMessageTypes';
 
 function dataTypeToFullName(dataType: string): string {
   const parts = dataType.split("/");
@@ -16,6 +17,28 @@ function dataTypeToFullName(dataType: string): string {
 }
 
 type RosDb3SourceParams = { type: "files"; files: File[] };
+
+const FFMPEG_PACKET_DEFINITION: MessageDefinition = {
+  name: "ffmpeg_image_transport_msgs/FFMPEGPacket",
+  definitions: [
+    { type: "std_msgs/Header", name: "header", isComplex: true, isArray: false },
+    { type: "int32", name: "width", isComplex: false, isArray: false },
+    { type: "int32", name: "height", isComplex: false, isArray: false },
+    { type: "string", name: "encoding", isComplex: false, isArray: false },
+    { type: "uint64", name: "pts", isComplex: false, isArray: false },
+    { type: "uint8", name: "flags", isComplex: false, isArray: false },
+    { type: "bool", name: "is_bigendian", isComplex: false, isArray: false },
+    { type: "uint8", name: "data", isComplex: false, isArray: true },
+  ],
+};
+
+function registerCustomRos2Definitions(): void {
+  if (ROS2_TO_DEFINITIONS.has(ROS_MSG_FFMPEG_IMAGE_TRANSPORT_PACKET)) {
+    return;
+  }
+  ROS2_TO_DEFINITIONS.set(ROS_MSG_FFMPEG_IMAGE_TRANSPORT_PACKET, FFMPEG_PACKET_DEFINITION);
+  ROS2_DEFINITIONS_ARRAY.push(FFMPEG_PACKET_DEFINITION);
+}
 
 /** One row from `Rosbag2#readMessages` (library typings are loose). */
 interface Rosbag2ReadRow {
@@ -51,6 +74,8 @@ export class RosDb3IterableSource implements IIterableSource {
   }
 
   async initialize(): Promise<Initialization> {
+    registerCustomRos2Definitions();
+
     await SqliteSqljs.Initialize({
       ...(this._sqlWasmBinary ? { wasmBinary: this._sqlWasmBinary } : {}),
     });

@@ -54,4 +54,20 @@ describe('selectImageTopicsForAutoLayout', () => {
     expect(picked).toContain('/camera/right/color/image_resized/compressed');
     expect(picked).toContain('/sensor/EgoCentric_Camera_0/image/compressed');
   });
+
+  it('selects active ffmpeg image transport streams from the March 2026 bag shape', () => {
+    const topics: TopicInfo[] = [
+      { name: '/left/right_ir/image_raw/ffmpeg', type: 'ffmpeg_image_transport_msgs/msg/FFMPEGPacket', messageCount: 1 },
+      { name: '/xr_video_topic/ffmpeg', type: 'ffmpeg_image_transport_msgs/msg/FFMPEGPacket', messageCount: 7825 },
+      { name: '/left/color/image_raw/ffmpeg', type: 'ffmpeg_image_transport_msgs/msg/FFMPEGPacket', messageCount: 4897 },
+      { name: '/right/color/image_raw/ffmpeg', type: 'ffmpeg_image_transport_msgs/msg/FFMPEGPacket', messageCount: 4894 },
+      { name: '/right/right_ir/image_raw/ffmpeg', type: 'ffmpeg_image_transport_msgs/msg/FFMPEGPacket', messageCount: 1 },
+    ];
+
+    expect(selectImageTopicsForAutoLayout(topics)).toEqual([
+      '/left/color/image_raw/ffmpeg',
+      '/right/color/image_raw/ffmpeg',
+      '/xr_video_topic/ffmpeg',
+    ]);
+  });
 });

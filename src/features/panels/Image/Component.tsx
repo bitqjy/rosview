@@ -14,7 +14,9 @@ import type {
 import {
   getCompressedKind,
   isCompressedImageMessage,
+  isFfmpegPacketImageMessage,
   isRawImageMessage,
+  isVideoCompressedKind,
   prepareImageWorkerBytes,
   type ImageSurfaceStatus,
 } from './image-core/imageTypes';
@@ -72,10 +74,10 @@ export const ImagePanel: React.FC<ImagePanelProps> = (props) => {
   const transferredCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastPlaybackTimeNsRef = useRef<bigint | null>(null);
   const lastUiStatusRef = useRef<ImageSurfaceStatus>({ phase: 'idle' });
-  const h264ModeRef = useRef(false);
+  const orderedVideoModeRef = useRef(false);
   const [status, setStatus] = useState<ImageSurfaceStatus>({ phase: 'idle' });
   const mainConsumerId = `${panelId}:image-main`;
-  const h264ConsumerId = `${panelId}:image-main-h264`;
+  const videoConsumerId = `${panelId}:image-main-video`;
 
   // Worker lifecycle: init on mount, dispose on unmount
   useEffect(() => {
@@ -187,8 +189,7 @@ export const ImagePanel: React.FC<ImagePanelProps> = (props) => {
   }, [formatMessage]);
 
   // High-frequency image frames bypass messageBus. Still images/raw frames use
-  // latest-only; H.264 switches to an ordered lane after the first keyframe-like
-  // sample so delta frames are not dropped.
+  // latest-only; video codecs switch to an ordered lane so delta frames are not dropped.
   useEffect(() => {
     if (!topic) {
       return;
@@ -197,25 +198,25 @@ export const ImagePanel: React.FC<ImagePanelProps> = (props) => {
     if (!worker) {
       return;
     }
-    h264ModeRef.current = false;
+    orderedVideoModeRef.current = false;
     worker.postMessage({ type: 'reset' } satisfies ImageRenderWorkerRequest);
     player.registerHighFrequencyConsumer(mainConsumerId, {
       topic,
       lane: 'video',
       mode: 'latest',
       onLatestMessage: (message) => {
-        if (isH264MessageEvent(message)) {
-          if (h264ModeRef.current) {
+        if (isVideoMessageEvent(message)) {
+          if (orderedVideoModeRef.current) {
             return;
           }
-          h264ModeRef.current = true;
-          player.registerHighFrequencyConsumer(h264ConsumerId, {
+          orderedVideoModeRef.current = true;
+          player.registerHighFrequencyConsumer(videoConsumerId, {
             topic,
             lane: 'video',
             mode: 'all',
             onMessageBatch: (messages) => {
               for (const event of messages) {
-                if (isH264MessageEvent(event)) {
+                if (isVideoMessageEvent(event)) {
                   postImageFrame(worker, event);
                 }
               }
@@ -225,7 +226,7 @@ export const ImagePanel: React.FC<ImagePanelProps> = (props) => {
         postImageFrame(worker, message);
       },
       onMessageBatch: (messages) => {
-        if (h264ModeRef.current) {
+        if (orderedVideoModeRef.current) {
           return;
         }
         const latest = messages.at(-1);
@@ -237,10 +238,10 @@ export const ImagePanel: React.FC<ImagePanelProps> = (props) => {
 
     return () => {
       player.unregisterHighFrequencyConsumer(mainConsumerId);
-      player.unregisterHighFrequencyConsumer(h264ConsumerId);
+      player.unregisterHighFrequencyConsumer(videoConsumerId);
       worker.postMessage({ type: 'reset' } satisfies ImageRenderWorkerRequest);
     };
-  }, [player, mainConsumerId, h264ConsumerId, topic]);
+  }, [player, mainConsumerId, videoConsumerId, topic]);
 
   // Reset on playback rewind
   useEffect(() => {
@@ -303,7 +304,7 @@ export const ImagePanel: React.FC<ImagePanelProps> = (props) => {
         <TopicQuickPicker
           value={topic}
           onChange={(nextTopic) => setConfig((prev) => ({ ...prev, topic: nextTopic }))}
-          typeIncludes={['image', 'CompressedImage']}
+          typeIncludes={['image', 'CompressedImage', 'FFMPEGPacket', 'ffmpeg']}
           placeholder={formatMessage({ id: 'panels.framework.topicPicker.imagePlaceholder' })}
           className="min-w-0 flex-1"
           triggerClassName="border-zinc-700 bg-zinc-950 text-zinc-100 hover:bg-zinc-900 hover:text-zinc-50"
@@ -366,6 +367,22 @@ type PreparedImageWorkerFrame = {
 
 function toWorkerFrame(messageEvent: RosMessageEvent): PreparedImageWorkerFrame | null {
   const message = messageEvent.message;
+  if (isFfmpegPacketImageMessage(message)) {
+    const payload = prepareImageWorkerBytes(message.data);
+    if (!payload) {
+      return null;
+    }
+    return {
+      frame: {
+        kind: 'compressed',
+        receiveTime: messageEvent.receiveTime,
+        format: message.encoding,
+        flags: message.flags,
+        data: payload.data,
+      },
+      transfer: payload.transfer,
+    };
+  }
   if (isCompressedImageMessage(message)) {
     const payload = prepareImageWorkerBytes(message.data);
     if (!payload) {
@@ -414,7 +431,10 @@ function postImageFrame(worker: Worker, messageEvent: RosMessageEvent): void {
   );
 }
 
-function isH264MessageEvent(messageEvent: RosMessageEvent): boolean {
+function isVideoMessageEvent(messageEvent: RosMessageEvent): boolean {
   const message = messageEvent.message;
-  return isCompressedImageMessage(message) && getCompressedKind(message.format) === 'h264';
+  if (isFfmpegPacketImageMessage(message)) {
+    return isVideoCompressedKind(getCompressedKind(message.encoding));
+  }
+  return isCompressedImageMessage(message) && isVideoCompressedKind(getCompressedKind(message.format));
 }
